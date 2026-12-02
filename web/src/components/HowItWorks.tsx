@@ -1,4 +1,6 @@
+import { isAddress } from 'viem'
 import { VRF, arcTestnet, explorerAddress } from '../lib/config'
+import { ERROR_HELP } from '../lib/play'
 
 const FLOW = [
   {
@@ -43,12 +45,9 @@ const RULES = [
   ['The operator can delay, not choose', 'Arc VRF runs on a single node. It could stall answers, but it cannot pick a different number: only one γ passes the proof for a given seed.'],
 ]
 
+// The revert list is the one the app shows on a failed play, plus two cases that are not reverts.
 const TROUBLE = [
-  ['InvalidConsumer', 'The subscription playground is not a consumer of the subscription. Add its address on the Arc VRF subscriptions page.'],
-  ['InvalidSubscription', 'Wrong subscription id, or the subscription was cancelled.'],
-  ['FeeTooLow', 'Direct funding paid the wrapper less than the price. The playground re-quotes at your fee cap each play, so try again.'],
-  ['GasLimitTooBig, NumWordsTooBig', 'Callback gas above 2,500,000, or more than 500 words (subscription) or 10 (direct funding).'],
-  ['LinkPaymentNotSupported', 'Arc VRF only takes USDC: use nativeExtraArgs() or empty extraArgs.'],
+  ...Object.entries(ERROR_HELP),
   ['Waiting for proof', 'Not a revert: the request waits on-chain because the subscription is empty, the key hash is wrong, gas is expensive, or the node is down. It is answered later. Do not re-request.'],
   ['Callback reverted', 'fulfillRandomWords ran out of gas or reverted. The request is charged and not re-run; make a new one. The playground callback only stores words, so this should not happen.'],
 ]
@@ -168,7 +167,7 @@ export function HowItWorks() {
           <div key={label} className="contents">
             <dt className="text-muted">{label}</dt>
             <dd className="hex">
-              {value.length === 42 ? (
+              {isAddress(value) ? (
                 <a className="underline underline-offset-4" href={explorerAddress(value)} target="_blank" rel="noreferrer">{value}</a>
               ) : (
                 value

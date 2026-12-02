@@ -3,7 +3,7 @@ import { formatEther } from 'viem'
 import { explorerTx, short, vrfRequestPage, vrfTxPage } from '../lib/config'
 import { CARD, derive } from '../lib/games'
 import type { Round } from '../lib/play'
-import { verifyRound, type Check } from '../lib/verify'
+import { isTxNotFound, verifyRound, type Check } from '../lib/verify'
 import { errorText } from '../lib/play'
 
 function Elapsed({ from, to }: { from: number; to?: number }) {
@@ -18,11 +18,13 @@ function Elapsed({ from, to }: { from: number; to?: number }) {
 
 /** Shown when an answer is slow. Causes from the Arc VRF docs' "Waiting for proof" entry. */
 function SlowAnswer({ round }: { round: Round }) {
-  const [slow, setSlow] = useState(false)
+  // Timed from the request itself, so switching game tabs (which remounts receipts) doesn't restart it.
+  const since = round.requestedAt ?? round.startedAt
+  const [slow, setSlow] = useState(() => Date.now() - since >= 30_000)
   useEffect(() => {
-    const t = setTimeout(() => setSlow(true), 30_000)
+    const t = setTimeout(() => setSlow(true), Math.max(0, since + 30_000 - Date.now()))
     return () => clearTimeout(t)
-  }, [])
+  }, [since])
   if (!slow) return null
   return (
     <div className="mt-4 max-w-prose rounded-xl border border-wait p-4 text-sm">
@@ -112,7 +114,7 @@ function Link({ href, children }: { href: string; children: React.ReactNode }) {
 export function Receipt({ round }: { round: Round }) {
   const [checks, setChecks] = useState<Check[]>()
   const [verifying, setVerifying] = useState(false)
-  const [verifyError, setVerifyError] = useState<string>()
+  const [verifyError, setVerifyError] = useState<{ text: string; txGone: boolean }>()
 
   const runVerify = async () => {
     setVerifying(true)
@@ -120,7 +122,7 @@ export function Receipt({ round }: { round: Round }) {
     try {
       setChecks(await verifyRound(round))
     } catch (e) {
-      setVerifyError(errorText(e))
+      setVerifyError({ text: errorText(e), txGone: isTxNotFound(e) })
     } finally {
       setVerifying(false)
     }
@@ -211,8 +213,8 @@ export function Receipt({ round }: { round: Round }) {
             )}
             {verifyError && (
               <p className="mt-3 text-sm text-fail">
-                Verification stopped: {verifyError}
-                {/could not be found|not found/i.test(verifyError) && round.requestId !== undefined && (
+                Verification stopped: {verifyError.text}
+                {verifyError.txGone && round.requestId !== undefined && (
                   <span className="block text-muted">
                     Public Arc RPCs stop serving old transactions by hash. The{' '}
                     <Link href={vrfRequestPage(round.requestId)}>Arc VRF request page</Link> keeps the full derivation.

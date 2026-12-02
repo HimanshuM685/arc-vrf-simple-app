@@ -110,15 +110,18 @@ abstract contract PlaygroundGames {
   }
 
   /// @notice Give up a HiLo round whose answer has not landed after HILO_TIMEOUT_BLOCKS, so a lost
-  /// or failed callback cannot lock you out. Giving up counts as a loss: your streak resets and your
-  /// card stays. Otherwise a withheld answer would work as a veto on a losing draw. If the answer
-  /// arrives later it is still stored, but it no longer moves your card or streak.
+  /// or failed callback cannot lock you out. Giving up counts as a loss and starts you over: your
+  /// streak resets and your card goes back to the starting 7, the card with the worst odds (6/13 either
+  /// way). Anyone who knows the withheld draw could otherwise use giving up as a veto: to keep a streak,
+  /// or to keep a strong card like A or K instead of the drawn one. Neither is better than any draw.
+  /// If the answer arrives later it is still stored, but it no longer moves your card or streak.
   function abandonHiLo() external {
     Player storage p = players[msg.sender];
     HiLoRound memory round = hiloRounds[msg.sender];
     if (!p.hiloPending || block.number < round.openedAt + HILO_TIMEOUT_BLOCKS) revert HiLoNotAbandonable();
     p.hiloPending = false;
     p.hiloStreak = 0;
+    p.hiloCard = 0; // 0 = the starting card
     emit HiLoAbandoned(round.requestId, msg.sender);
   }
 

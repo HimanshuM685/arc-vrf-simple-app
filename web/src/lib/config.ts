@@ -1,4 +1,4 @@
-import { defineChain, isAddress, type Address } from 'viem'
+import { createPublicClient, defineChain, isAddress, type Address } from 'viem'
 import { createConfig, fallback, http } from 'wagmi'
 import { injected } from 'wagmi/connectors'
 
@@ -17,6 +17,8 @@ export const arcTestnet = defineChain({
   // Public RPCs in the order the Arc VRF docs and @arc-vrf/sdk use. rpc.testnet.arc.io keeps full log history.
   rpcUrls: { default: { http: RPCS } },
   blockExplorers: { default: { name: 'Arc Explorer', url: 'https://explorer.testnet.arc.io' } },
+  // ~0.5 s blocks. viem derives its polling interval and block-number cache from this (default 4 s).
+  blockTime: 500,
   testnet: true,
 })
 
@@ -25,6 +27,15 @@ export const wagmiConfig = createConfig({
   connectors: [injected()],
   // Try each public RPC in turn when one fails or rate limits.
   transports: { [arcTestnet.id]: fallback(RPCS.map((url) => http(url))) },
+})
+
+/** RPC that keeps full history. The others prune old logs and transactions and answer null for them,
+ * which viem's fallback does not retry, so lookups by hash and old log ranges go here. */
+const FULL_HISTORY_RPC = 'https://rpc.testnet.arc.io'
+
+export const historyClient = createPublicClient({
+  chain: arcTestnet,
+  transport: fallback([FULL_HISTORY_RPC, ...RPCS.filter((u) => u !== FULL_HISTORY_RPC)].map((url) => http(url))),
 })
 
 /** Arc's mempool drops transactions with maxFeePerGas below 20 gwei. */

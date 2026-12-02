@@ -1,10 +1,10 @@
 import { useCallback, useState } from 'react'
-import { parseAbi, parseEventLogs, BaseError, ContractFunctionRevertedError, isAddressEqual, type Address, type Hash } from 'viem'
+import { parseAbi, parseEventLogs, BaseError, ContractFunctionRevertedError, isAddressEqual, zeroHash, type Address, type Hash } from 'viem'
 import { estimateFeesPerGas, getPublicClient, readContract, simulateContract, waitForTransactionReceipt, writeContract } from 'wagmi/actions'
 import { playgroundAbi } from '../abi'
-import { MIN_MAX_FEE, PLAYGROUND, VRF, wagmiConfig, type Mode } from './config'
+import { MIN_MAX_FEE, PLAYGROUND, VRF, historyClient, wagmiConfig, type Mode } from './config'
 import { gameIndex, type GameName } from './games'
-import { coordinatorAbi } from './verify'
+import { coordinatorAbi, findAnswerTx } from './verify'
 
 type GameFn = 'requestNumber' | 'rollDice' | 'flipCoin' | 'playHiLo' | 'drawWinners'
 
@@ -23,6 +23,7 @@ export type Round = {
   requestId?: bigint
   requestTx?: Hash
   requestBlock?: bigint
+  requestedAt?: number
   fee?: bigint
   words?: readonly bigint[]
   fulfillTx?: Hash
@@ -34,11 +35,6 @@ export type PlayArgs = { game: GameName; fn: GameFn; args: readonly unknown[]; n
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** Log-scan window per poll, well under common RPC block-range limits; it catches up far faster than Arc's ~0.5 s blocks. */
-const MAX_SCAN_BLOCKS = 2000n
-/** Re-scan this many blocks per window in case an RPC node had not indexed the latest logs yet. */
-const SCAN_OVERLAP_BLOCKS = 20n
-
 /** Arc VRF reverts that bubble up through the playground (signatures from arc-vrf contracts/src). */
 const vrfErrorsAbi = parseAbi([
   'error InvalidConsumer(uint256 subId, address consumer)',
@@ -48,16 +44,24 @@ const vrfErrorsAbi = parseAbi([
   'error NumWordsTooBig(uint32 have, uint32 want)',
   'error InvalidRequestConfirmations(uint16 have, uint16 min, uint16 max)',
   'error FeeTooLow(uint256 paid, uint256 price)',
+  // Wrapper (direct funding) request path.
+  'error NumWordsTooHigh(uint32 have, uint8 max)',
+  'error IsDisabled()',
+  'error NotConfigured()',
 ])
 const callAbi = [...playgroundAbi, ...vrfErrorsAbi] as const
 
-/** What each revert means and how to fix it, following the Arc VRF docs' error list. */
-const ERROR_HELP: Record<string, string> = {
+/** What each revert means and how to fix it, following the Arc VRF docs' error list. The How it works
+ * page renders this same list, so it is the one place to edit. */
+export const ERROR_HELP: Record<string, string> = {
   InvalidConsumer: 'The playground is not a consumer of this subscription yet. Add its address on the Arc VRF subscriptions page.',
   InvalidSubscription: 'The subscription id is wrong or the subscription was cancelled. Check VITE_SUB_ID.',
   LinkPaymentNotSupported: 'Arc VRF only bills in USDC. Use nativeExtraArgs() or empty extraArgs.',
   GasLimitTooBig: 'The callback gas limit is above the coordinator maximum (2,500,000).',
-  NumWordsTooBig: 'Too many random words: at most 500 with a subscription, 10 with direct funding.',
+  NumWordsTooBig: 'Too many random words for the coordinator: at most 500 per subscription request.',
+  NumWordsTooHigh: 'Too many random words for the wrapper: direct funding allows at most 10 per request.',
+  IsDisabled: 'The Arc VRF wrapper is paused by its operator, so direct funding is unavailable. Use the subscription mode or try later.',
+  NotConfigured: 'The Arc VRF wrapper has not been configured yet, so direct funding is unavailable.',
   InvalidRequestConfirmations: 'requestConfirmations is out of range (0 to 200).',
   FeeTooLow: 'The wrapper was paid less than the request price. Try again so the fee is re-quoted at the current gas price.',
   InsufficientPayment: 'You sent less USDC than this play costs. Try again so the fee is re-quoted at the current gas price.',
@@ -73,7 +77,8 @@ export function errorText(e: unknown) {
   if (e instanceof BaseError) {
     const revert = e.walk((x) => x instanceof ContractFunctionRevertedError)
     const name = revert instanceof ContractFunctionRevertedError ? revert.data?.errorName : undefined
-    if (name) return ERROR_HELP[name] ? `${name}: ${ERROR_HELP[name]}` : name
+    // `Error(string)` and `Panic(uint256)` decode by name too; their reason string is the useful part.
+    if (name && name !== 'Error' && name !== 'Panic') return ERROR_HELP[name] ? `${name}: ${ERROR_HELP[name]}` : name
     return e.shortMessage
   }
   return e instanceof Error ? e.message : String(e)
@@ -125,7 +130,17 @@ export function useRounds() {
         value,
         maxFeePerGas,
       })
-      const hash = await writeContract(wagmiConfig, request)
+      // viem trims `request.abi` to the called function; send with the full ABI so a revert in the
+      // wallet's own gas estimate (state changed since the simulation) still decodes by name.
+      const hash = await writeContract(wagmiConfig, {
+        address: contract,
+        abi: callAbi,
+        functionName: p.fn as 'flipCoin',
+        args: p.args as [boolean],
+        value,
+        maxFeePerGas,
+        gas: request.gas,
+      })
       const receipt = await waitForTransactionReceipt(wagmiConfig, { hash })
       if (receipt.status !== 'success') throw new Error('Request transaction reverted')
       const ev = parseEventLogs({ abi: playgroundAbi, logs: receipt.logs, eventName: 'Requested' }).find((l) =>
@@ -134,44 +149,44 @@ export function useRounds() {
       if (!ev) throw new Error('No Requested event in the request transaction')
       const requestId = ev.args.requestId
       // Use the inputs the contract stored (e.g. the HiLo card), not what the form showed.
-      patch(key, { status: 'requested', requestId, requestTx: hash, requestBlock: receipt.blockNumber, fee: value, a: ev.args.a, b: ev.args.b })
+      patch(key, { status: 'requested', requestId, requestTx: hash, requestBlock: receipt.blockNumber, requestedAt: Date.now(), fee: value, a: ev.args.a, b: ev.args.b })
 
       // 2. Wait for the Arc VRF node. The answer arrives in a separate transaction, usually within seconds.
-      // Each poll pins one recent block `head`: it scans the coordinator's RandomWordsFulfilled logs up to
-      // `head` in short windows (so the range never outgrows RPC limits) and reads the playground at `head`
-      // (recent, so pruned nodes still serve it). Settled shows the result at once; an answer at or before
-      // `head` with the playground still unsettled means the callback failed and nothing more will come.
+      // No log scanning here: `settled` never flips back, so one read at latest shows the result. Every few
+      // polls, a read pinned to one recent block also checks the coordinator's commitment, which it deletes
+      // when it processes the answer: gone while the playground is still unsettled means the callback failed.
       const client = getPublicClient(wagmiConfig)!
-      let answer: { blockNumber: bigint; transactionHash: Hash } | undefined
-      let scanFrom = receipt.blockNumber
-      let settledPolls = 0
+      // Best effort: the answer tx is only for the receipt link; Verify looks it up again if missing.
+      const attachAnswerTx = async () => {
+        for (let tries = 0; tries < 10; tries++) {
+          try {
+            const tx = await findAnswerTx(requestId, receipt.blockNumber, await historyClient.getBlockNumber())
+            if (tx) return patch(key, { fulfillTx: tx })
+          } catch {
+            // Lagging or rate-limited RPC: try again shortly.
+          }
+          await sleep(3000)
+        }
+      }
       for (let i = 0; ; i++) {
         try {
-          const head = await client.getBlockNumber()
-          if (!answer && head >= scanFrom) {
-            const toBlock = head < scanFrom + MAX_SCAN_BLOCKS ? head : scanFrom + MAX_SCAN_BLOCKS
-            const [log] = await client.getContractEvents({
-              address: VRF.coordinator,
-              abi: coordinatorAbi,
-              eventName: 'RandomWordsFulfilled',
-              args: { requestId },
-              fromBlock: scanFrom,
-              toBlock,
-            })
-            if (log) answer = log
-            // Overlap the next window so a log a lagging RPC node had not indexed yet is not skipped.
-            else if (toBlock - SCAN_OVERLAP_BLOCKS > scanFrom) scanFrom = toBlock - SCAN_OVERLAP_BLOCKS
-          }
-          const r = await client.readContract({ address: contract, abi: playgroundAbi, functionName: 'getRequest', args: [requestId], blockNumber: head })
-          if (r.settled) {
-            if (settledPolls === 0) patch(key, { status: 'settled', words: r.words, settledAt: Date.now() })
-            // Keep scanning only to find the answer tx for Verify, and give up on that after a while.
-            if (answer || ++settledPolls > 20) {
-              if (answer) patch(key, { fulfillTx: answer.transactionHash })
+          let r = await client.readContract({ address: contract, abi: playgroundAbi, functionName: 'getRequest', args: [requestId] })
+          if (!r.settled && i % 5 === 4) {
+            const head = await client.getBlockNumber()
+            const [commitment, atHead] = await Promise.all([
+              client.readContract({ address: VRF.coordinator, abi: coordinatorAbi, functionName: 's_requestCommitments', args: [requestId], blockNumber: head }),
+              client.readContract({ address: contract, abi: playgroundAbi, functionName: 'getRequest', args: [requestId], blockNumber: head }),
+            ])
+            r = atHead
+            if (!r.settled && commitment === zeroHash) {
+              patch(key, { status: 'failed', error: 'Callback reverted: the answer arrived but the playground callback did not store it. The request was charged and is not re-run, so make a new request.' })
+              void attachAnswerTx()
               return
             }
-          } else if (answer && answer.blockNumber <= head) {
-            patch(key, { status: 'failed', error: 'Callback reverted: the answer arrived but the playground callback did not store it. The request was charged and is not re-run, so make a new request.', fulfillTx: answer.transactionHash })
+          }
+          if (r.settled) {
+            patch(key, { status: 'settled', words: r.words, settledAt: Date.now() })
+            void attachAnswerTx()
             return
           }
         } catch {

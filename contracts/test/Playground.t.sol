@@ -159,24 +159,25 @@ contract PlaygroundTest is Test {
     vm.roll(block.number + direct.HILO_TIMEOUT_BLOCKS());
     direct.abandonHiLo();
     (,,, uint8 card, uint32 streak, uint32 best, bool pending) = direct.players(alice);
-    assertEq(card, 10); // card stays
+    assertEq(card, 0); // back to the starting card, so a withheld draw can't be vetoed to keep card 10
     assertEq(streak, 0); // giving up counts as a loss, so withholding an answer can't save a streak
     assertEq(best, 1);
     assertFalse(pending);
     vm.expectRevert(PlaygroundGames.HiLoNotAbandonable.selector);
     direct.abandonHiLo(); // nothing open any more
 
-    uint256 next = direct.playHiLo{value: 0.001 ether}(true); // unlocked: a new round opens
+    uint256 next = direct.playHiLo{value: 0.001 ether}(true); // unlocked: a new round opens from 7
     vm.stopPrank();
+    assertEq(direct.getRequest(next).b, 7);
 
     vrf.fulfill(lost, _words(12)); // late answer to the abandoned round: stored, but moves nothing
     assertTrue(direct.getRequest(lost).settled);
     (,,, card, streak,, pending) = direct.players(alice);
-    assertEq(card, 10);
+    assertEq(card, 0);
     assertEq(streak, 0);
     assertTrue(pending);
 
-    vrf.fulfill(next, _words(12)); // the open round settles normally: 13 > 10, win
+    vrf.fulfill(next, _words(12)); // the open round settles normally: 13 > 7, win
     (,,, card, streak,, pending) = direct.players(alice);
     assertEq(card, 13);
     assertEq(streak, 1);

@@ -170,7 +170,7 @@ function AbandonHiLo({ mode }: { mode: Mode }) {
         Give up this round
       </button>
       <span className="ml-3">
-        {ready ? 'Counts as a loss: your card stays, your streak resets.' : 'Available if no answer comes within about an hour. Giving up counts as a loss.'}
+        {ready ? 'Counts as a loss: your streak resets and you start over from 7.' : 'Available if no answer comes within about an hour. Giving up counts as a loss and starts you over from 7.'}
       </span>
       {error && <p className="mt-1 text-fail">{errorText(error)}</p>}
     </div>

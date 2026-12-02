@@ -7,7 +7,7 @@ A small example dApp that shows what you can build with [Arc VRF](https://arcvrf
 | Random number | 1 | `min + word mod (max - min + 1)` |
 | Dice (1–10 dice, d4–d100) | one per die | `word[i] mod sides + 1` |
 | Coin flip | 1 | even word = heads; your call is locked in with the request |
-| Higher or lower | 1 | next card `word mod 13 + 1` against your stored card; one open round per player, which you can give up (as a loss: streak resets) if no answer lands within ~1 hour |
+| Higher or lower | 1 | next card `word mod 13 + 1` against your stored card; one open round per player, which you can give up (as a loss: streak resets and the card goes back to 7) if no answer lands within ~1 hour |
 | Raffle | 1 | partial Fisher–Yates over the entries; only the list hash goes on-chain, before the draw |
 
 Each result opens as a receipt that shows the random words and the math that produced the result. **Verify on-chain** then rebuilds the whole chain of evidence from raw Arc Testnet data in your browser:
@@ -90,7 +90,11 @@ The app simulates every play before you sign, so a revert shows up by name with 
 | `InvalidConsumer` | Add `PlaygroundSubscription` as a consumer on the subscription page. |
 | `InvalidSubscription` | Wrong `VITE_SUB_ID`, or the subscription was cancelled. |
 | `FeeTooLow` / `InsufficientPayment` | Gas moved between the quote and the send. Play again to re-quote. |
-| `GasLimitTooBig` / `NumWordsTooBig` | Over 2,500,000 callback gas, or over 500 words (subscription) or 10 (direct). |
+| `GasLimitTooBig` / `NumWordsTooBig` | Over 2,500,000 callback gas, or over 500 words (subscription). |
+| `NumWordsTooHigh` | Over 10 words with direct funding (wrapper limit). |
+| `IsDisabled` / `NotConfigured` | The wrapper is paused or not set up; direct funding is unavailable. Use subscription mode. |
+| `LinkPaymentNotSupported` | Arc VRF only takes USDC: use `nativeExtraArgs()` or empty `extraArgs`. |
+| `InvalidRequestConfirmations` | `requestConfirmations` outside 0–200. |
 | Still waiting after ~30 s | The request waits on-chain: an empty subscription, expensive gas, or the node is down. It still lands later. Don't re-request. |
 | Callback reverted | The answer arrived but the callback failed. The request is charged and not re-run; play again. |
 

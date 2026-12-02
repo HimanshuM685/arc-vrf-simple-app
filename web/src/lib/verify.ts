@@ -8,11 +8,14 @@ import {
   parseEventLogs,
   toBytes,
   toHex,
+  BaseError,
+  TransactionNotFoundError,
+  TransactionReceiptNotFoundError,
+  type Hash,
   type Hex,
 } from 'viem'
-import { getPublicClient } from 'wagmi/actions'
 import { playgroundAbi } from '../abi'
-import { VRF, wagmiConfig } from './config'
+import { VRF, historyClient } from './config'
 import { derive } from './games'
 import type { Round } from './play'
 
@@ -22,9 +25,37 @@ const RC = '(uint64 blockNum, uint256 subId, uint32 callbackGasLimit, uint32 num
 export const coordinatorAbi = parseAbi([
   'event RandomWordsRequested(bytes32 indexed keyHash, uint256 requestId, uint256 preSeed, uint256 indexed subId, uint16 minimumRequestConfirmations, uint32 callbackGasLimit, uint32 numWords, bytes extraArgs, address indexed sender)',
   'event RandomWordsFulfilled(uint256 indexed requestId, uint256 outputSeed, uint256 indexed subId, uint96 payment, bool nativePayment, bool success, bool onlyPremium)',
-  `function fulfillRandomWords(${PROOF} proof, ${RC} rc, bool onlyPremium)`,
+  // Set at request, deleted when the coordinator processes the answer (delivered or not).
+  'function s_requestCommitments(uint256 requestId) view returns (bytes32)',
 ])
+const singleAbi = parseAbi([`function fulfillRandomWords(${PROOF} proof, ${RC} rc, bool onlyPremium)`])
 const batchAbi = parseAbi([`function fulfillRandomWords(${PROOF}[] proofs, ${RC}[] rcs)`])
+
+/** Log-scan window, well under common RPC block-range limits. */
+const SCAN_BLOCKS = 2000n
+
+/** Find the transaction that answered `requestId`, scanning the coordinator's RandomWordsFulfilled
+ * logs over [fromBlock, toBlock] on the full-history RPC. Callers pass a `toBlock` at which the answer
+ * is already known to exist, so an empty result means a lagging node and is worth retrying. */
+export async function findAnswerTx(requestId: bigint, fromBlock: bigint, toBlock: bigint): Promise<Hash | undefined> {
+  for (let from = fromBlock; from <= toBlock; from += SCAN_BLOCKS) {
+    const to = from + SCAN_BLOCKS - 1n < toBlock ? from + SCAN_BLOCKS - 1n : toBlock
+    const [log] = await historyClient.getContractEvents({
+      address: VRF.coordinator,
+      abi: coordinatorAbi,
+      eventName: 'RandomWordsFulfilled',
+      args: { requestId },
+      fromBlock: from,
+      toBlock: to,
+    })
+    if (log) return log.transactionHash
+  }
+  return undefined
+}
+
+/** True when an RPC no longer serves a transaction by hash (public nodes prune old ones). */
+export const isTxNotFound = (e: unknown) =>
+  e instanceof BaseError && !!e.walk((x) => x instanceof TransactionNotFoundError || x instanceof TransactionReceiptNotFoundError)
 
 export type Check = { title: string; detail: string; values: { label: string; value: string }[]; ok: boolean | null }
 
@@ -34,7 +65,7 @@ const h = (n: bigint) => toHex(n, { size: 32 })
 
 /** Rebuild the whole derivation from chain data and check every link. Nothing here trusts the playground UI. */
 export async function verifyRound(round: Round): Promise<Check[]> {
-  const client = getPublicClient(wagmiConfig)!
+  const client = historyClient
   const checks: Check[] = []
   const id = round.requestId!
 
@@ -81,10 +112,12 @@ export async function verifyRound(round: Round): Promise<Check[]> {
   })
 
   // 4. The fulfilment: proof in calldata, output in the coordinator event.
-  if (!round.fulfillTx) throw new Error('Fulfilment transaction not found yet')
+  // The round is settled, so the answer is somewhere between the request block and now.
+  const fulfillTx = round.fulfillTx ?? (await findAnswerTx(id, reqReceipt.blockNumber, await client.getBlockNumber()))
+  if (!fulfillTx) throw new Error('The RPC has not indexed the answer transaction yet. Try again in a few seconds.')
   const [fulReceipt, fulTx] = await Promise.all([
-    client.getTransactionReceipt({ hash: round.fulfillTx }),
-    client.getTransaction({ hash: round.fulfillTx }),
+    client.getTransactionReceipt({ hash: fulfillTx }),
+    client.getTransaction({ hash: fulfillTx }),
   ])
   const ful = parseEventLogs({ abi: coordinatorAbi, logs: fulReceipt.logs, eventName: 'RandomWordsFulfilled' }).find(
     (l) => l.args.requestId === id,
@@ -95,7 +128,7 @@ export async function verifyRound(round: Round): Promise<Check[]> {
   let proof: { pk: readonly [bigint, bigint]; gamma: readonly [bigint, bigint]; seed: bigint } | undefined
   let rcBlock: bigint | undefined
   try {
-    const single = decodeFunctionData({ abi: coordinatorAbi, data: fulTx.input })
+    const single = decodeFunctionData({ abi: singleAbi, data: fulTx.input })
     proof = single.args[0]
     rcBlock = single.args[1].blockNum
   } catch {
