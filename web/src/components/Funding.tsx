@@ -60,6 +60,15 @@ export function Funding({ mode, game, numWords }: { mode: Mode; game: GameName; 
           .
         </span>
       )}
+      {sub.data && added && sub.data[1] === 0n && (
+        <span className="text-fail">
+          The subscription is empty, so requests will wait unanswered until it is funded on the{' '}
+          <a className="underline" href="https://arcvrf.007575.xyz/subscriptions" target="_blank" rel="noreferrer">
+            subscriptions page
+          </a>
+          .
+        </span>
+      )}
     </p>
   )
 }

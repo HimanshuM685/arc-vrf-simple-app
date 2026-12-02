@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { formatEther } from 'viem'
-import { explorerTx, short, vrfRequestPage } from '../lib/config'
+import { explorerTx, short, vrfRequestPage, vrfTxPage } from '../lib/config'
 import { CARD, derive } from '../lib/games'
 import type { Round } from '../lib/play'
 import { verifyRound, type Check } from '../lib/verify'
@@ -14,6 +14,26 @@ function Elapsed({ from, to }: { from: number; to?: number }) {
     return () => clearInterval(t)
   }, [to])
   return <>{(((to ?? now) - from) / 1000).toFixed(1)}s</>
+}
+
+/** Shown when an answer is slow. Causes from the Arc VRF docs' "Waiting for proof" entry. */
+function SlowAnswer({ round }: { round: Round }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 30_000)
+    return () => clearTimeout(t)
+  }, [])
+  if (!slow) return null
+  return (
+    <div className="mt-4 max-w-prose rounded-xl border border-wait p-4 text-sm">
+      <p className="font-semibold">Still waiting for the proof</p>
+      <p className="mt-1 text-muted">
+        Answers usually land in seconds. A request waits on-chain when{' '}
+        {round.mode === 'subscription' ? 'the subscription has run out of USDC, ' : ''}gas is expensive right now, or the
+        Arc VRF node is down. It will still be answered later, so do not send a new request for the same play.
+      </p>
+    </div>
+  )
 }
 
 const PIPS: Record<number, number[]> = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] }
@@ -128,7 +148,10 @@ export function Receipt({ round }: { round: Round }) {
           ) : round.status === 'failed' ? (
             <p className="text-fail">{round.error}</p>
           ) : (
-            <p className="breathe text-6xl font-extrabold text-rule">?</p>
+            <>
+              <p className="breathe text-6xl font-extrabold text-rule">?</p>
+              {round.status === 'requested' && <SlowAnswer round={round} />}
+            </>
           )}
         </div>
         <dl className="mt-5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
@@ -141,13 +164,13 @@ export function Receipt({ round }: { round: Round }) {
           {round.requestTx && (
             <>
               <dt className="text-muted">Request tx</dt>
-              <dd className="hex"><Link href={explorerTx(round.requestTx)}>{short(round.requestTx)}</Link></dd>
+              <dd className="hex"><Link href={vrfTxPage(round.requestTx)}>{short(round.requestTx)}</Link> <span className="font-sans text-muted">(<Link href={explorerTx(round.requestTx)}>explorer</Link>)</span></dd>
             </>
           )}
           {round.fulfillTx && (
             <>
               <dt className="text-muted">Answer tx</dt>
-              <dd className="hex"><Link href={explorerTx(round.fulfillTx)}>{short(round.fulfillTx)}</Link></dd>
+              <dd className="hex"><Link href={vrfTxPage(round.fulfillTx)}>{short(round.fulfillTx)}</Link> <span className="font-sans text-muted">(<Link href={explorerTx(round.fulfillTx)}>explorer</Link>)</span></dd>
             </>
           )}
           {round.fee !== undefined && (
@@ -186,7 +209,17 @@ export function Receipt({ round }: { round: Round }) {
                 {verifying ? 'Checking the chain…' : 'Verify on-chain'}
               </button>
             )}
-            {verifyError && <p className="mt-3 text-sm text-fail">Verification stopped: {verifyError}</p>}
+            {verifyError && (
+              <p className="mt-3 text-sm text-fail">
+                Verification stopped: {verifyError}
+                {/could not be found|not found/i.test(verifyError) && round.requestId !== undefined && (
+                  <span className="block text-muted">
+                    Public Arc RPCs stop serving old transactions by hash. The{' '}
+                    <Link href={vrfRequestPage(round.requestId)}>Arc VRF request page</Link> keeps the full derivation.
+                  </span>
+                )}
+              </p>
+            )}
             {checks && (
               <ol className="mt-5 space-y-4">
                 {checks.map((c, i) => (

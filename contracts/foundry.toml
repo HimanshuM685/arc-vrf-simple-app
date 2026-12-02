@@ -7,7 +7,7 @@ optimizer = true
 optimizer_runs = 500
 
 [rpc_endpoints]
-arc_testnet = "https://rpc.testnet.arc.io"
+arc_testnet = "https://arc-testnet-rpc.publicnode.com"
 
 [lint]
 lint_on_build = false

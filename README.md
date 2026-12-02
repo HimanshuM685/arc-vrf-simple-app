@@ -7,7 +7,7 @@ A small example dApp that shows what you can build with [Arc VRF](https://arcvrf
 | Random number | 1 | `min + word mod (max - min + 1)` |
 | Dice (1–10 dice, d4–d100) | one per die | `word[i] mod sides + 1` |
 | Coin flip | 1 | even word = heads; your call is locked in with the request |
-| Higher or lower | 1 | next card `word mod 13 + 1` against your stored card; one open round per player, which you can give up if no answer lands within ~1 hour |
+| Higher or lower | 1 | next card `word mod 13 + 1` against your stored card; one open round per player, which you can give up (as a loss: streak resets) if no answer lands within ~1 hour |
 | Raffle | 1 | partial Fisher–Yates over the entries; only the list hash goes on-chain, before the draw |
 
 Each result opens as a receipt that shows the random words and the math that produced the result. **Verify on-chain** then rebuilds the whole chain of evidence from raw Arc Testnet data in your browser:
@@ -18,6 +18,8 @@ Each result opens as a receipt that shows the random words and the math that pro
 4. The proof in the fulfilment calldata uses the registered key and this pre-seed. `VRF.sol` checked it on-chain.
 5. `randomness == keccak256(3, γ)` matches the coordinator's `RandomWordsFulfilled` event.
 6. `words[i] == keccak256(randomness, i)`, and the game result recomputed in the browser matches the contract's `resultOf`.
+
+Each receipt also links to Arc VRF's public pages: `arcvrf.007575.xyz/requests/<requestId>` for the request, and `arcvrf.007575.xyz/tx/<hash>` for the request a transaction made or answered.
 
 ## Layout
 
@@ -67,12 +69,40 @@ cd web && npm install && npm run dev
 
 If you change the contracts, run `npm run abi` to regenerate `src/abi.ts` (this needs `forge` on your PATH).
 
+## Network
+
+Arc Testnet, chain `5042002`, gas paid in USDC with a 20 gwei floor. The web app uses the same public RPCs as the Arc VRF docs, in this order with automatic fallback: `arc-testnet-rpc.publicnode.com`, `rpc.blockdaemon.testnet.arc.io`, `rpc.testnet.arc.io`, `rpc.quicknode.testnet.arc.io`. Foundry's `arc_testnet` alias points at publicnode.
+
+| Arc VRF contract | Address |
+|---|---|
+| Coordinator | `0xe852aab2d5c609b89ea2b39e1451608d8649827a` |
+| Wrapper | `0xd854d5f611938f60d614a69ec58033d37af54d75` |
+| Key hash | `0xcf39e27191d1d13c8fec1a175eda831392ef974fe21a5a0a0680c3a22c6deb88` |
+| BlockhashStore | `0x57b28753a79edcea25f1790c971135a853ef82e2` |
+| Batch helper | `0x8861dcba2d13d6d0723c9b7e56a0d88758dc8273` |
+
+## Troubleshooting
+
+The app simulates every play before you sign, so a revert shows up by name with a fix:
+
+| You see | What to do |
+|---|---|
+| `InvalidConsumer` | Add `PlaygroundSubscription` as a consumer on the subscription page. |
+| `InvalidSubscription` | Wrong `VITE_SUB_ID`, or the subscription was cancelled. |
+| `FeeTooLow` / `InsufficientPayment` | Gas moved between the quote and the send. Play again to re-quote. |
+| `GasLimitTooBig` / `NumWordsTooBig` | Over 2,500,000 callback gas, or over 500 words (subscription) or 10 (direct). |
+| Still waiting after ~30 s | The request waits on-chain: an empty subscription, expensive gas, or the node is down. It still lands later. Don't re-request. |
+| Callback reverted | The answer arrived but the callback failed. The request is charged and not re-run; play again. |
+
+Removing a consumer or cancelling a subscription waits until no requests are pending. Cancellation refunds are claimed with **Withdraw to my address** on the subscription page.
+
 ## Fair-play rules the contracts follow
 
 - **Lock inputs before requesting.** Ranges, guesses, dice counts and the raffle list hash are stored in the transaction that asks for randomness.
 - **Never re-request.** A slow answer is still coming, and asking again would let someone discard results they dislike.
 - **Keep the callback trivial.** `fulfillRandomWords` only stores words and updates counters. It never reverts, because a failed callback is charged and not retried.
 - **Never spend the house balance.** Direct mode requires `msg.value >= price` and refunds the difference.
+- **Match answers by request id.** Answers can arrive in any order, so each one is stored under its `requestId`.
 - **Results are public math.** `resultOf` and `winnersOf` are views over the stored words.
 
 Arc VRF is unaudited testnet software that runs on a single operator. The operator can delay an answer but cannot change it.

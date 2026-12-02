@@ -147,15 +147,21 @@ contract PlaygroundTest is Test {
   }
 
   function test_hilo_abandonAfterTimeoutIgnoresLateAnswer() public {
+    vm.prank(alice);
+    uint256 won = direct.playHiLo{value: 0.001 ether}(true);
+    vrf.fulfill(won, _words(9)); // 7 -> 10, win: streak 1
+
     vm.startPrank(alice);
-    uint256 lost = direct.playHiLo{value: 0.001 ether}(true); // from card 7, answer never comes in time
+    uint256 lost = direct.playHiLo{value: 0.001 ether}(true); // from card 10, answer never comes in time
     vm.expectRevert(PlaygroundGames.HiLoNotAbandonable.selector);
     direct.abandonHiLo();
 
     vm.roll(block.number + direct.HILO_TIMEOUT_BLOCKS());
     direct.abandonHiLo();
-    (,,, uint8 card,,, bool pending) = direct.players(alice);
-    assertEq(card, 0);
+    (,,, uint8 card, uint32 streak, uint32 best, bool pending) = direct.players(alice);
+    assertEq(card, 10); // card stays
+    assertEq(streak, 0); // giving up counts as a loss, so withholding an answer can't save a streak
+    assertEq(best, 1);
     assertFalse(pending);
     vm.expectRevert(PlaygroundGames.HiLoNotAbandonable.selector);
     direct.abandonHiLo(); // nothing open any more
@@ -163,15 +169,17 @@ contract PlaygroundTest is Test {
     uint256 next = direct.playHiLo{value: 0.001 ether}(true); // unlocked: a new round opens
     vm.stopPrank();
 
-    vrf.fulfill(lost, _words(9)); // late answer to the abandoned round: stored, but moves nothing
+    vrf.fulfill(lost, _words(12)); // late answer to the abandoned round: stored, but moves nothing
     assertTrue(direct.getRequest(lost).settled);
-    (,,, card,,, pending) = direct.players(alice);
-    assertEq(card, 0);
+    (,,, card, streak,, pending) = direct.players(alice);
+    assertEq(card, 10);
+    assertEq(streak, 0);
     assertTrue(pending);
 
-    vrf.fulfill(next, _words(9)); // the open round settles normally: 10 > 7, win
-    (,,, card,,, pending) = direct.players(alice);
-    assertEq(card, 10);
+    vrf.fulfill(next, _words(12)); // the open round settles normally: 13 > 10, win
+    (,,, card, streak,, pending) = direct.players(alice);
+    assertEq(card, 13);
+    assertEq(streak, 1);
     assertFalse(pending);
   }
 
