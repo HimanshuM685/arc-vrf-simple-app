@@ -1,17 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { formatEther, parseAbi } from 'viem'
-import { useEstimateFeesPerGas, useReadContract } from 'wagmi'
-import { MIN_MAX_FEE, PLAYGROUND, SUB_ID, VRF, explorerAddress, type Mode } from '../lib/config'
+import { useReadContract } from 'wagmi'
+import { PLAYGROUND, SUB_ID, VRF, explorerAddress, type Mode } from '../lib/config'
 import { callbackGas, type GameName } from '../lib/games'
 import { quoteDirect } from '../lib/play'
 
 const subAbi = parseAbi([
   'function getSubscription(uint256 subId) view returns (uint96 balance, uint96 nativeBalance, uint64 reqCount, address owner, address[] consumers)',
-])
-// The wrapper's quote is the coordinator price plus a small wrapper overhead: a close upper bound for
-// what one answer will take from the subscription.
-const wrapperAbi = parseAbi([
-  'function estimateRequestPriceNative(uint32 callbackGasLimit, uint32 numWords, uint256 requestGasPriceWei) view returns (uint256)',
 ])
 
 const usdc = (v: bigint) => `${Number(formatEther(v)).toFixed(4)} USDC`
@@ -30,15 +25,6 @@ export function Funding({ mode, game, numWords }: { mode: Mode; game: GameName; 
     functionName: 'getSubscription',
     args: [SUB_ID ?? 0n],
     query: { enabled: mode === 'subscription' && SUB_ID !== undefined, refetchInterval: 15_000 },
-  })
-  const fees = useEstimateFeesPerGas({ query: { enabled: mode === 'subscription', refetchInterval: 15_000 } })
-  const feeCap = fees.data && fees.data.maxFeePerGas > MIN_MAX_FEE ? fees.data.maxFeePerGas : MIN_MAX_FEE
-  const answerCost = useReadContract({
-    address: VRF.wrapper,
-    abi: wrapperAbi,
-    functionName: 'estimateRequestPriceNative',
-    args: [callbackGas(game, numWords), numWords, feeCap],
-    query: { enabled: mode === 'subscription', refetchInterval: 15_000 },
   })
 
   const gas = callbackGas(game, numWords).toLocaleString('en')
@@ -74,10 +60,11 @@ export function Funding({ mode, game, numWords }: { mode: Mode; game: GameName; 
           .
         </span>
       )}
-      {sub.data && added && sub.data[1] < (answerCost.data ?? 1n) && (
+      {/* Only an empty balance is certain to stall: what an answer costs is the callback's real gas use,
+          known after it runs. */}
+      {sub.data && added && sub.data[1] === 0n && (
         <span className="text-fail">
-          {sub.data[1] === 0n ? 'The subscription is empty' : `The balance is below the cost of one answer (about ${usdc(answerCost.data!)})`}, so
-          requests will wait unanswered until it is funded on the{' '}
+          The subscription is empty, so requests will wait unanswered until it is funded on the{' '}
           <a className="underline" href="https://arcvrf.007575.xyz/subscriptions" target="_blank" rel="noreferrer">
             subscriptions page
           </a>

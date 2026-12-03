@@ -17,36 +17,36 @@ export const arcTestnet = defineChain({
   // Public RPCs in the order the Arc VRF docs and @arc-vrf/sdk use. rpc.testnet.arc.io keeps full log history.
   rpcUrls: { default: { http: RPCS } },
   blockExplorers: { default: { name: 'Arc Explorer', url: 'https://explorer.testnet.arc.io' } },
-  // ~0.5 s blocks. viem derives its polling interval and block-number cache from this (default 4 s).
-  blockTime: 500,
   testnet: true,
 })
 
 export const wagmiConfig = createConfig({
   chains: [arcTestnet],
   connectors: [injected()],
+  // Receipt polling every second instead of viem's 4 s default: blocks are ~0.5 s, but the RPCs are public.
+  pollingInterval: 1_000,
   // Try each public RPC in turn when one fails or rate limits.
   transports: { [arcTestnet.id]: fallback(RPCS.map((url) => http(url))) },
 })
 
-/** RPC that keeps full history. The others prune old logs and transactions and answer null for them,
- * which viem's fallback does not retry, so lookups by hash and old log ranges go here. */
-const FULL_HISTORY_RPC = 'https://rpc.testnet.arc.io'
-
+/** RPC that keeps full history. The others prune old logs and transactions and answer null or [] for
+ * them instead of failing, so falling back to them would hide an outage behind a wrong answer. Retry this
+ * one instead, and let a real outage surface as an error. */
 export const historyClient = createPublicClient({
   chain: arcTestnet,
-  transport: fallback([FULL_HISTORY_RPC, ...RPCS.filter((u) => u !== FULL_HISTORY_RPC)].map((url) => http(url))),
+  transport: http('https://rpc.testnet.arc.io', { retryCount: 5 }),
 })
 
 /** Arc's mempool drops transactions with maxFeePerGas below 20 gwei. */
 export const MIN_MAX_FEE = 20_000_000_000n
+export const feeCap = (maxFeePerGas: bigint) => (maxFeePerGas > MIN_MAX_FEE ? maxFeePerGas : MIN_MAX_FEE)
 
 // Arc VRF on Arc Testnet, from https://arcvrf.007575.xyz/docs#addresses
 export const VRF = {
   coordinator: '0xe852aAb2d5c609B89Ea2B39e1451608D8649827a',
   wrapper: '0xD854D5F611938F60D614a69Ec58033d37aF54d75',
   blockhashStore: '0x57b28753a79edcEa25F1790C971135a853Ef82E2',
-  batchCoordinator: '0x8861dCBA2D13d6D0723C9b7E56A0D88758Dc8273',
+  batchCoordinator: '0x8861dCBA2D13d6D0723c9b7E56A0D88758Dc8273',
   keyHash: '0xcf39e27191d1d13c8fec1a175eda831392ef974fe21a5a0a0680c3a22c6deb88',
 } as const
 

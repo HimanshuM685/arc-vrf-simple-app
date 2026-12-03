@@ -36,7 +36,7 @@ abstract contract PlaygroundGames {
     uint64 plays;
     uint64 coinFlips;
     uint64 coinWins;
-    uint8 hiloCard; // 0 means "never played", treated as the starting card 7
+    uint8 hiloCard; // 0 means the starting card 7: never played, or reset by abandonHiLo
     uint32 hiloStreak;
     uint32 hiloBest;
     bool hiloPending;
@@ -122,6 +122,8 @@ abstract contract PlaygroundGames {
     p.hiloPending = false;
     p.hiloStreak = 0;
     p.hiloCard = 0; // 0 = the starting card
+    // Forget the round, so its late answer can never match an open round, even one opened later.
+    delete hiloRounds[msg.sender];
     emit HiLoAbandoned(round.requestId, msg.sender);
   }
 

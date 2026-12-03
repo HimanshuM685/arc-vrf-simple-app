@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { formatEther } from 'viem'
+import { formatEther, type Hash } from 'viem'
 import { explorerTx, short, vrfRequestPage, vrfTxPage } from '../lib/config'
 import { CARD, derive } from '../lib/games'
 import type { Round } from '../lib/play'
@@ -111,7 +111,7 @@ function Link({ href, children }: { href: string; children: React.ReactNode }) {
   return <a className="underline decoration-rule underline-offset-4 hover:decoration-ink" href={href} target="_blank" rel="noreferrer">{children}</a>
 }
 
-export function Receipt({ round }: { round: Round }) {
+export function Receipt({ round, onAnswerTx }: { round: Round; onAnswerTx: (tx: Hash) => void }) {
   const [checks, setChecks] = useState<Check[]>()
   const [verifying, setVerifying] = useState(false)
   const [verifyError, setVerifyError] = useState<{ text: string; txGone: boolean }>()
@@ -120,7 +120,10 @@ export function Receipt({ round }: { round: Round }) {
     setVerifying(true)
     setVerifyError(undefined)
     try {
-      setChecks(await verifyRound(round))
+      const v = await verifyRound(round)
+      setChecks(v.checks)
+      // Keep the answer tx Verify found, for the receipt link and so the next Verify skips the scan.
+      if (!round.fulfillTx) onAnswerTx(v.fulfillTx)
     } catch (e) {
       setVerifyError({ text: errorText(e), txGone: isTxNotFound(e) })
     } finally {
@@ -216,7 +219,7 @@ export function Receipt({ round }: { round: Round }) {
                 Verification stopped: {verifyError.text}
                 {verifyError.txGone && round.requestId !== undefined && (
                   <span className="block text-muted">
-                    Public Arc RPCs stop serving old transactions by hash. The{' '}
+                    Public Arc RPCs stop serving old transactions and blocks. The{' '}
                     <Link href={vrfRequestPage(round.requestId)}>Arc VRF request page</Link> keeps the full derivation.
                   </span>
                 )}

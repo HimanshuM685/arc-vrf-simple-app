@@ -22,7 +22,7 @@ const GAME_VIEW = { Number: NumberGame, Dice: DiceGame, Coin: CoinGame, HiLo: Hi
 export function App() {
   const [tab, setTab] = useState<GameName | 'How'>('Dice')
   const [mode, setMode] = useState<Mode>('direct')
-  const { rounds, play } = useRounds()
+  const { rounds, play, patch } = useRounds()
   const { isConnected, chainId } = useAccount()
 
   const deployed = !!PLAYGROUND[mode]
@@ -91,7 +91,7 @@ export function App() {
                 <p className="mt-1">Each play shows the random words, the math that turned them into your result, and a button that checks the whole chain of evidence against Arc Testnet.</p>
               </div>
             ) : (
-              mine.map((r) => <Receipt key={r.key} round={r} />)
+              mine.map((r) => <Receipt key={r.key} round={r} onAnswerTx={(fulfillTx) => patch(r.key, { fulfillTx })} />)
             )}
           </div>
         </main>

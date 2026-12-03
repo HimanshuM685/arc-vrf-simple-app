@@ -9,6 +9,7 @@ import {
   toBytes,
   toHex,
   BaseError,
+  BlockNotFoundError,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
   type Hash,
@@ -53,9 +54,10 @@ export async function findAnswerTx(requestId: bigint, fromBlock: bigint, toBlock
   return undefined
 }
 
-/** True when an RPC no longer serves a transaction by hash (public nodes prune old ones). */
+/** True when an RPC no longer serves a transaction or block (public nodes prune old ones). */
 export const isTxNotFound = (e: unknown) =>
-  e instanceof BaseError && !!e.walk((x) => x instanceof TransactionNotFoundError || x instanceof TransactionReceiptNotFoundError)
+  e instanceof BaseError &&
+  !!e.walk((x) => x instanceof TransactionNotFoundError || x instanceof TransactionReceiptNotFoundError || x instanceof BlockNotFoundError)
 
 export type Check = { title: string; detail: string; values: { label: string; value: string }[]; ok: boolean | null }
 
@@ -64,7 +66,7 @@ const u256 = (types: string[], vals: unknown[]) =>
 const h = (n: bigint) => toHex(n, { size: 32 })
 
 /** Rebuild the whole derivation from chain data and check every link. Nothing here trusts the playground UI. */
-export async function verifyRound(round: Round): Promise<Check[]> {
+export async function verifyRound(round: Round): Promise<{ checks: Check[]; fulfillTx: Hash }> {
   const client = historyClient
   const checks: Check[] = []
   const id = round.requestId!
@@ -203,5 +205,5 @@ export async function verifyRound(round: Round): Promise<Check[]> {
     ok,
   })
 
-  return checks
+  return { checks, fulfillTx }
 }

@@ -47,6 +47,39 @@ contract MockVRF {
   }
 }
 
+/// Plays HiLo with change to refund, and in the refund callback delivers the answer to an older round.
+contract LateAnswerReplayer {
+  PlaygroundDirect direct;
+  MockVRF vrf;
+  uint256 replay;
+
+  constructor(PlaygroundDirect _direct, MockVRF _vrf) {
+    direct = _direct;
+    vrf = _vrf;
+  }
+
+  function play(uint256 _replay) external returns (uint256) {
+    replay = _replay;
+    return direct.playHiLo{value: 0.002 ether}(true);
+  }
+
+  function open() external returns (uint256) {
+    return direct.playHiLo{value: 0.001 ether}(true);
+  }
+
+  function abandon() external {
+    direct.abandonHiLo();
+  }
+
+  receive() external payable {
+    if (replay == 0) return;
+    uint256[] memory w = new uint256[](1);
+    w[0] = 12; // card 13
+    vrf.fulfill(replay, w);
+    replay = 0;
+  }
+}
+
 contract PlaygroundTest is Test {
   MockVRF vrf;
   PlaygroundDirect direct;
@@ -182,6 +215,23 @@ contract PlaygroundTest is Test {
     assertEq(card, 13);
     assertEq(streak, 1);
     assertFalse(pending);
+  }
+
+  function test_hilo_abandonedAnswerCannotLandDuringNextPlay() public {
+    LateAnswerReplayer bot = new LateAnswerReplayer(direct, vrf);
+    vm.deal(address(bot), 1 ether);
+    uint256 lost = bot.open();
+    vm.roll(block.number + direct.HILO_TIMEOUT_BLOCKS());
+    bot.abandon();
+    (uint256 openId,) = direct.hiloRounds(address(bot));
+    assertEq(openId, 0);
+
+    bot.play(lost); // refund callback delivers the abandoned round's answer mid-request
+    assertTrue(direct.getRequest(lost).settled);
+    (,,, uint8 card, uint32 streak,, bool pending) = direct.players(address(bot));
+    assertEq(card, 0); // the abandoned answer moved nothing
+    assertEq(streak, 0);
+    assertTrue(pending); // the new round is still open
   }
 
   function test_raffle_uniqueWinnersInRange() public {

@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import { parseAbi, parseEventLogs, BaseError, ContractFunctionRevertedError, isAddressEqual, zeroHash, type Address, type Hash } from 'viem'
 import { estimateFeesPerGas, getPublicClient, readContract, simulateContract, waitForTransactionReceipt, writeContract } from 'wagmi/actions'
 import { playgroundAbi } from '../abi'
-import { MIN_MAX_FEE, PLAYGROUND, VRF, historyClient, wagmiConfig, type Mode } from './config'
+import { PLAYGROUND, feeCap, VRF, historyClient, wagmiConfig, type Mode } from './config'
 import { gameIndex, type GameName } from './games'
 import { coordinatorAbi, findAnswerTx } from './verify'
 
@@ -89,11 +89,11 @@ export function errorText(e: unknown) {
 export async function quoteDirect(game: GameName, numWords: number) {
   const contract = PLAYGROUND.direct
   if (!contract) return undefined
-  const { maxFeePerGas } = await estimateFeesPerGas(wagmiConfig)
-  const cap = maxFeePerGas > MIN_MAX_FEE ? maxFeePerGas : MIN_MAX_FEE
+  const cap = feeCap((await estimateFeesPerGas(wagmiConfig)).maxFeePerGas)
   const fee = await readContract(wagmiConfig, {
     address: contract,
-    abi: playgroundAbi,
+    // The quote calls the wrapper, so its reverts (IsDisabled, NotConfigured) need the wrapper errors.
+    abi: callAbi,
     functionName: 'quote',
     args: [gameIndex(game), numWords, cap],
   })
@@ -102,7 +102,7 @@ export async function quoteDirect(game: GameName, numWords: number) {
 
 export function useRounds() {
   const [rounds, setRounds] = useState<Round[]>([])
-  const patch = (key: number, p: Partial<Round>) => setRounds((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)))
+  const patch = useCallback((key: number, p: Partial<Round>) => setRounds((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r))), [])
 
   const play = useCallback(async (mode: Mode, p: PlayArgs) => {
     const contract = PLAYGROUND[mode]
@@ -132,29 +132,22 @@ export function useRounds() {
       })
       // viem trims `request.abi` to the called function; send with the full ABI so a revert in the
       // wallet's own gas estimate (state changed since the simulation) still decodes by name.
-      const hash = await writeContract(wagmiConfig, {
-        address: contract,
-        abi: callAbi,
-        functionName: p.fn as 'flipCoin',
-        args: p.args as [boolean],
-        value,
-        maxFeePerGas,
-        gas: request.gas,
-      })
+      const hash = await writeContract(wagmiConfig, { ...request, abi: callAbi })
       const receipt = await waitForTransactionReceipt(wagmiConfig, { hash })
       if (receipt.status !== 'success') throw new Error('Request transaction reverted')
       const ev = parseEventLogs({ abi: playgroundAbi, logs: receipt.logs, eventName: 'Requested' }).find((l) =>
         isAddressEqual(l.address, contract),
       )
       if (!ev) throw new Error('No Requested event in the request transaction')
-      const requestId = ev.args.requestId
+      const { requestId, player } = ev.args
       // Use the inputs the contract stored (e.g. the HiLo card), not what the form showed.
       patch(key, { status: 'requested', requestId, requestTx: hash, requestBlock: receipt.blockNumber, requestedAt: Date.now(), fee: value, a: ev.args.a, b: ev.args.b })
 
       // 2. Wait for the Arc VRF node. The answer arrives in a separate transaction, usually within seconds.
       // No log scanning here: `settled` never flips back, so one read at latest shows the result. Every few
       // polls, a read pinned to one recent block also checks the coordinator's commitment, which it deletes
-      // when it processes the answer: gone while the playground is still unsettled means the callback failed.
+      // when it processes the answer: gone while the playground is still unsettled means it was not delivered.
+      // A HiLo round the player gave up is also finished: its late answer no longer counts.
       const client = getPublicClient(wagmiConfig)!
       // Best effort: the answer tx is only for the receipt link; Verify looks it up again if missing.
       const attachAnswerTx = async () => {
@@ -171,15 +164,24 @@ export function useRounds() {
       for (let i = 0; ; i++) {
         try {
           let r = await client.readContract({ address: contract, abi: playgroundAbi, functionName: 'getRequest', args: [requestId] })
-          if (!r.settled && i % 5 === 4) {
-            const head = await client.getBlockNumber()
-            const [commitment, atHead] = await Promise.all([
-              client.readContract({ address: VRF.coordinator, abi: coordinatorAbi, functionName: 's_requestCommitments', args: [requestId], blockNumber: head }),
-              client.readContract({ address: contract, abi: playgroundAbi, functionName: 'getRequest', args: [requestId], blockNumber: head }),
+          const head = !r.settled && i % 5 === 4 ? await client.getBlockNumber() : undefined
+          // A node behind the request block has no request yet, so its empty commitment would mean nothing.
+          if (head !== undefined && head >= receipt.blockNumber) {
+            const at = { blockNumber: head }
+            const [commitment, atHead, stats, open] = await Promise.all([
+              client.readContract({ address: VRF.coordinator, abi: coordinatorAbi, functionName: 's_requestCommitments', args: [requestId], ...at }),
+              client.readContract({ address: contract, abi: playgroundAbi, functionName: 'getRequest', args: [requestId], ...at }),
+              p.game === 'HiLo' ? client.readContract({ address: contract, abi: playgroundAbi, functionName: 'players', args: [player], ...at }) : undefined,
+              p.game === 'HiLo' ? client.readContract({ address: contract, abi: playgroundAbi, functionName: 'hiloRounds', args: [player], ...at }) : undefined,
             ])
             r = atHead
+            // Unsettled but no longer the open round: the player gave it up (abandonHiLo).
+            if (!r.settled && stats && open && (!stats[6] || open[0] !== requestId)) {
+              patch(key, { status: 'failed', error: 'You gave up this round: it counted as a loss and your card went back to 7. Its answer no longer counts.' })
+              return
+            }
             if (!r.settled && commitment === zeroHash) {
-              patch(key, { status: 'failed', error: 'Callback reverted: the answer arrived but the playground callback did not store it. The request was charged and is not re-run, so make a new request.' })
+              patch(key, { status: 'failed', error: 'Not delivered: the coordinator closed this request without storing an answer in the playground. Either the callback reverted, or the subscription was cancelled while it waited. Requests are never re-run, so make a new request.' })
               void attachAnswerTx()
               return
             }
@@ -200,5 +202,5 @@ export function useRounds() {
     }
   }, [])
 
-  return { rounds, play }
+  return { rounds, play, patch }
 }
